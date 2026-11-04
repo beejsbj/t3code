@@ -9,10 +9,15 @@ import { cn } from "~/lib/utils";
 import { contextMenuSourceOf } from "../../contextMenuSource";
 import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
 import { useUiStateStore } from "../../uiStateStore";
-import { resolveSidebarFolderDot, resolveThreadLastVisitedAt } from "../Sidebar.logic";
+import {
+  resolveSidebarFolderDot,
+  resolveThreadLastVisitedAt,
+  sidebarProjectGroupMarker,
+} from "../Sidebar.logic";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { SortableSidebarMarker } from "./SidebarListMarkers";
 
 const FOLDER_DOT_CLASS_NAME = {
   attention: "bg-warning",
@@ -34,9 +39,9 @@ export function sidebarFolderRowId(projectKey: string) {
 }
 
 /**
- * A project folder in the boring sidebar. It reads like a shelf header: a trailing
- * count and chevron, with the count and a status dot only while it is closed, so a
- * closed folder still says when a hidden thread needs you.
+ * A project folder: count and chevron trail, with a dot while closed if a hidden row
+ * has news. `inInbox` is the compact, sortable form for the time-ordered inbox; its
+ * `spaced` gap is padding, not margin, because the drag projection measures rects.
  */
 export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHeader(props: {
   group: SidebarProjectSnapshot;
@@ -49,10 +54,11 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
     position: { x: number; y: number },
     source: ContextMenuSource,
   ) => void;
+  inInbox?: { readonly spaced: boolean };
 }) {
   const gt = useGT();
   const m = useMessages();
-  const { group, collapsed, hiddenThreads } = props;
+  const { group, collapsed, hiddenThreads, inInbox } = props;
   const rowId = sidebarFolderRowId(group.projectKey);
   const localLastVisitedAtById = useUiStateStore((state) => state.threadLastVisitedAtById);
   const dot = collapsed
@@ -68,11 +74,8 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
         })),
       )
     : null;
-  return (
-    <li
-      data-testid="sidebar-project-folder"
-      className="group/project-folder relative mt-2 list-none first:mt-0"
-    >
+  const header = (
+    <>
       <button
         type="button"
         data-sidebar-row={rowId}
@@ -86,10 +89,23 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
             contextMenuSourceOf(event),
           );
         }}
-        className="flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-(--control-radius) px-(--sidebar-row-content-inset) text-left outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        className={cn(
+          "flex w-full cursor-pointer items-center rounded-(--control-radius) px-(--sidebar-row-content-inset) text-left outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+          inInbox ? "h-7 gap-2" : "h-8 gap-2.5",
+        )}
       >
-        <ProjectFavicon project={group} className="size-4 shrink-0" />
-        <span className="min-w-0 flex-1 truncate text-sm font-medium text-sidebar-foreground/90">
+        <ProjectFavicon
+          project={group}
+          className={cn("shrink-0", inInbox ? "size-3.5" : "size-4")}
+        />
+        <span
+          className={cn(
+            "min-w-0 flex-1 truncate font-medium",
+            inInbox
+              ? "text-xs text-sidebar-muted-foreground"
+              : "text-sm text-sidebar-foreground/90",
+          )}
+        >
           {group.displayName}
         </span>
         {dot ? (
@@ -133,6 +149,25 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
           <SquarePenIcon aria-hidden />
         </SharedTooltipTrigger>
       </span>
+    </>
+  );
+  if (inInbox) {
+    return (
+      <SortableSidebarMarker
+        marker={sidebarProjectGroupMarker(group.projectKey)}
+        data-testid="sidebar-project-group"
+        className={cn(inInbox.spaced && "pt-2")}
+      >
+        <div className="group/project-folder relative">{header}</div>
+      </SortableSidebarMarker>
+    );
+  }
+  return (
+    <li
+      data-testid="sidebar-project-folder"
+      className="group/project-folder relative mt-2 list-none first:mt-0"
+    >
+      {header}
     </li>
   );
 });

@@ -33,7 +33,12 @@ Threads don't require a project. Pick **No project** (or press `mod+alt+n` on we
 
 Enabled by default (**Settings → General → Working section**, per device). Unpinned threads that are actively running—or waiting on subagents, watched PRs, or monitors—collapse into a **Working** section below Active, and return to the top of Active when they finish, fail, or need input.
 
-While enabled, Active is sorted by most recent return (manual reordering is paused until you turn it off).
+While enabled, Active is sorted by most recent return (manual reordering is paused until you turn it off). On web and desktop, it is also grouped by project, with the project that most recently came back to you first:
+
+- Click a project header to collapse it; the open thread stays visible. Each device keeps its own choice. Right-click a header for more.
+- Filtering the sidebar by project shows a flat list.
+- Cards are two lines: the title, then the project, terminals, pull request, and issue. A thread on another machine shows that machine's icon before its provider icon.
+- You can still drag a thread between sections to pin, unpin, settle, un-settle, or wake it, and reorder pinned threads. Turn the Working section off for your saved order and a flat list.
 
 ### Group threads by project (beta)
 
