@@ -232,11 +232,27 @@ function terminalProcessLabel(count: number, resolve: MessageResolver): string {
 function SidebarProviderStack(props: {
   thread: SidebarThreadSummary;
   providerEntryByInstanceId: ReadonlyMap<string, SidebarProviderEntry>;
+  // Set on a card: one overlapping cluster, led by the machine when the thread is remote.
+  cluster?: { readonly machine: EnvironmentMachineKind | null };
 }) {
   const stack = resolveThreadProviderStack(props.thread);
   const currentInstanceId = stack[stack.length - 1]!;
   const currentEntry = props.providerEntryByInstanceId.get(currentInstanceId) ?? null;
-  if (currentEntry === null) return null;
+  const machine = props.cluster?.machine ?? null;
+  const machineIcon =
+    machine === null ? null : (
+      <EnvironmentMachineIcon
+        aria-hidden
+        kind={machine}
+        className="size-3.5 shrink-0 text-sidebar-muted-foreground/70"
+      />
+    );
+  // The provider list can lag a thread's current instance; the machine still identifies the row.
+  if (currentEntry === null) {
+    return machineIcon === null ? null : (
+      <span className="inline-flex shrink-0 items-center">{machineIcon}</span>
+    );
+  }
   const showInstanceBadge = shouldShowInstanceBadge(
     currentEntry,
     props.providerEntryByInstanceId.values(),
@@ -253,11 +269,14 @@ function SidebarProviderStack(props: {
       iconClassName="opacity-60"
     />
   );
-  if (stack.length === 1) {
+  if (stack.length === 1 && machineIcon === null) {
     return <span className="inline-flex shrink-0 items-center">{current}</span>;
   }
   return (
-    <span className="inline-flex shrink-0 items-center gap-1.5">
+    <span
+      className={cn("inline-flex shrink-0 items-center", props.cluster ? "-space-x-1" : "gap-1.5")}
+    >
+      {machineIcon}
       {stack.slice(0, -1).map((instanceId) => {
         const entry = props.providerEntryByInstanceId.get(instanceId);
         if (entry === undefined) return null;
@@ -608,8 +627,13 @@ type SidebarThreadRowProps = {
   thread: SidebarThreadSummary;
   // "folder" is a one-line row inside a boring sidebar project folder;
   // "folder-multiline" adds the card's environment and PR line under it.
-  variant: "card" | "slim" | "folder" | "folder-multiline";
+  // "strip" is the Working shelf's one-line row: a status light, the title and the elapsed time.
+  variant: "card" | "slim" | "strip" | "folder" | "folder-multiline";
   navigationParent?: string | undefined;
+  // Inside a project group, whose header already names the project.
+  hideProject?: boolean;
+  // A card leads with the machine icon when the thread lives on another environment.
+  isRemote?: boolean;
   variantAction: SidebarSweepAction;
   settlementSupported: boolean;
   snoozeSupported: boolean;
@@ -1115,7 +1139,8 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
     <span
       ref={isRegeneratingTitle ? observeVisibleAnimation : undefined}
       className={cn(
-        "min-w-0 flex-1 text-start text-sm transition-opacity motion-reduce:transition-none",
+        "min-w-0 flex-1 text-start transition-opacity motion-reduce:transition-none",
+        variant === "folder" || variant === "folder-multiline" ? "text-sm" : "text-xs",
         shouldRecede ? "font-normal" : "font-medium",
         isRegeneratingTitle
           ? "relative truncate text-muted-foreground"
@@ -1333,18 +1358,59 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
       />
     </span>
   ) : null;
+  // A card's second line; the machine rides in the title line's icon cluster instead.
+  const showsProjectOnCard = !props.hideProject && props.projectDisplayName !== null;
+  const cardDetailLine =
+    !showsProjectOnCard &&
+    prBadge === null &&
+    issueBadge === null &&
+    diff === null &&
+    runningTerminalIds.length === 0 ? null : (
+      <div className="mt-0.5 flex h-4 min-w-0 items-center gap-1.5 text-secondary-label text-2xs">
+        {showsProjectOnCard ? (
+          <span className="flex min-w-0 flex-1 items-center gap-1">
+            {props.project ? (
+              <ProjectFavicon project={props.project} className="size-3 shrink-0" />
+            ) : null}
+            <span className="min-w-0 truncate font-normal">{props.projectDisplayName}</span>
+          </span>
+        ) : (
+          <span className="flex-1" />
+        )}
+        {terminalStatusIcon}
+        {prBadge}
+        {issueBadge}
+        {diff ? (
+          <span className="shrink-0 font-mono">
+            <span className="text-diff-addition-foreground">
+              +{formatDiffCount(diff.insertions)}
+            </span>{" "}
+            <span className="text-diff-deletion-foreground">
+              −{formatDiffCount(diff.deletions)}
+            </span>
+          </span>
+        ) : null}
+      </div>
+    );
 
   if (variant !== "card") {
     const multiline = variant === "folder-multiline";
     const inFolder = variant === "folder" || multiline;
+    const strip = variant === "strip";
     return (
       <li
         data-thread-item={threadKey}
         {...sortableRootProps}
         {...(fileDropHandlers ?? {})}
         className={cn(
-          "list-none [content-visibility:auto] [contain-intrinsic-size:auto_--spacing(9)]",
-          metaLine !== null && multiline && "[contain-intrinsic-size:auto_--spacing(13.5)]",
+          "list-none [content-visibility:auto]",
+          inFolder
+            ? metaLine !== null && multiline
+              ? "[contain-intrinsic-size:auto_--spacing(13.5)]"
+              : "[contain-intrinsic-size:auto_--spacing(9)]"
+            : strip
+              ? "[contain-intrinsic-size:auto_--spacing(7)]"
+              : "[contain-intrinsic-size:auto_--spacing(8)]",
           sortable?.isDragging && "relative z-20",
         )}
       >
@@ -1360,13 +1426,18 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
               data-sidebar-parent={props.navigationParent}
               aria-label={accessibility.label}
               aria-current={accessibility.current}
-              data-testid={inFolder ? "sidebar-row-folder" : "sidebar-row-slim"}
+              data-testid={
+                inFolder ? "sidebar-row-folder" : strip ? "sidebar-row-strip" : "sidebar-row-slim"
+              }
               aria-busy={isRegeneratingTitle || undefined}
               className={cn(
                 rowSurfaceClassName,
                 multiline
                   ? "flex flex-col justify-center px-2.5 py-1.5"
-                  : "flex h-9 items-center gap-2.5 px-2.5",
+                  : cn(
+                      "flex items-center px-2.5",
+                      inFolder ? "h-9 gap-2.5" : strip ? "h-7 gap-2" : "h-8 gap-2",
+                    ),
                 // Lines titles up with the folder name, past its chevron and icon.
                 inFolder && "ps-9",
               )}
@@ -1382,7 +1453,17 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
         >
           {/* `contents` keeps one-line rows a single flex row. */}
           <div className={multiline ? "flex h-6 min-w-0 items-center gap-2.5" : "contents"}>
-            {inFolder ? null : (
+            {inFolder ? null : strip ? (
+              <span className="flex size-3.5 shrink-0 items-center justify-center">
+                <span
+                  aria-hidden
+                  className={cn(
+                    "size-1.5 rounded-full",
+                    status === "working" ? "bg-info" : "bg-sidebar-muted-foreground/50",
+                  )}
+                />
+              </span>
+            ) : (
               <span
                 className={cn(
                   "flex shrink-0 items-center transition-opacity",
@@ -1391,7 +1472,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
                 )}
               >
                 {props.project ? (
-                  <ProjectFavicon project={props.project} className="size-4" />
+                  <ProjectFavicon project={props.project} className="size-3.5" />
                 ) : null}
               </span>
             )}
@@ -1464,8 +1545,19 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
                       <TopStatusIcon icon={topStatus.icon} className="size-3" />
                       {topStatus.label}
                     </span>
+                  ) : strip && (status === "working" || status === "waiting") ? (
+                    <span className="text-2xs">
+                      <WorkingDuration
+                        environmentId={thread.environmentId}
+                        startedAt={
+                          status === "working"
+                            ? resolveWorkingStartedAt(thread)
+                            : (thread.latestRun?.completedAt ?? null)
+                        }
+                      />
+                    </span>
                   ) : (
-                    <span className="text-xs">
+                    <span className={inFolder ? "text-xs" : "text-2xs"}>
                       <RelativeTimeLabel
                         timestamp={
                           variantAction === "unsettle"
@@ -1557,8 +1649,10 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
       // The hints are the rendered heights inside py-0.5. Revealing the open thread measures rows
       // that have not rendered yet, so a hint off by a pixel lands it a pixel short per row above.
       className={cn(
-        "list-none py-0.5 [content-visibility:auto] [contain-intrinsic-size:auto_78px]",
-        metaLineEmpty && "[contain-intrinsic-size:auto_60px]",
+        "list-none py-px [content-visibility:auto]",
+        cardDetailLine === null
+          ? "[contain-intrinsic-size:auto_34px]"
+          : "[contain-intrinsic-size:auto_48px]",
         sortable?.isDragging && "relative z-20",
       )}
     >
@@ -1589,33 +1683,34 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
       >
         <div
           className={cn(
-            "relative z-10 h-[4.875rem] px-(--sidebar-row-content-inset) py-(--sidebar-content-inset)",
-            metaLineEmpty && "h-auto",
+            "relative z-10 px-(--sidebar-row-content-inset)",
+            cardDetailLine === null ? "h-8 py-1.5" : "h-[2.875rem] py-1",
           )}
         >
           <div className="flex h-5 min-w-0 items-center gap-1.5">
+            <span aria-hidden className="pointer-events-none inline-flex shrink-0 items-center">
+              <SidebarProviderStack
+                thread={thread}
+                providerEntryByInstanceId={props.providerEntryByInstanceId}
+                cluster={{ machine: props.isRemote ? props.environmentMachine : null }}
+              />
+            </span>
             {draftIndicator}
-            {props.project ? (
-              <ProjectFavicon project={props.project} className="size-4 shrink-0" />
-            ) : null}
             {/* Left of the status slot, the pin would slide when hover swaps the
                 label for the wider row controls. */}
             {pinIndicator}
-            {props.projectDisplayName ? (
-              <span
-                className={cn("min-w-0 flex-1 truncate font-normal text-secondary-label text-xs")}
-              >
-                {props.projectDisplayName}
+            {title}
+            {isRegeneratingTitle ? (
+              <span role="status" className="sr-only">
+                <T>Regenerating title</T>
               </span>
-            ) : (
-              <span className="flex-1" />
-            )}
+            ) : null}
             {sortable?.isDragging ? (
               dragDestination
             ) : (
               <span
                 className={cn(
-                  "group/sidebar-status-slot relative ml-auto flex h-5 min-w-8 shrink-0 items-stretch justify-end text-xs",
+                  "group/sidebar-status-slot relative ml-auto flex h-5 min-w-8 shrink-0 items-stretch justify-end text-2xs",
                   props.sweepAction !== null && "hidden",
                   jumpHintLabel && JUMP_HINT_SLOT_CLASS_NAME,
                 )}
@@ -1644,7 +1739,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
                               topStatus.className,
                             )}
                           >
-                            <AlarmClockIcon aria-hidden className="size-4 shrink-0" />
+                            <AlarmClockIcon aria-hidden className="size-3.5 shrink-0" />
                             <span role="status">{topStatus.label}</span>
                           </button>
                         }
@@ -1661,7 +1756,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
                           topStatus.className,
                         )}
                       >
-                        <TopStatusIcon icon={topStatus.icon} className="size-4" />
+                        <TopStatusIcon icon={topStatus.icon} className="size-3.5" />
                         {/* Not a live region: a collapsed sidebar is inert, so
                             BackgroundThreadAnnouncer and the open thread's
                             timeline speak status changes instead. */}
@@ -1753,16 +1848,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
             )}
             {props.sweepAction !== null ? dragDestination : null}
           </div>
-          <div className="mt-1 flex min-w-0 items-center gap-1.5">
-            {title}
-            {isRegeneratingTitle ? (
-              <span role="status" className="sr-only">
-                <T>Regenerating title</T>
-              </span>
-            ) : null}
-            {titleLineIcons}
-          </div>
-          {metaLine}
+          {cardDetailLine}
         </div>
       </ThreadHoverCardTrigger>
     </li>
