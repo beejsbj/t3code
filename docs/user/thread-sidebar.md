@@ -35,7 +35,7 @@ Enabled by default (**Settings → General → Working section**, per device). U
 
 While enabled, Active is sorted by most recent return (manual reordering is paused until you turn it off). On web and desktop, it is also grouped by project, with the project that most recently came back to you first:
 
-- Click a project header to collapse it; the open thread stays visible. Each device keeps its own choice. Right-click a header for more.
+- Click a project header to collapse it; the open thread stays visible. Each device keeps its own choice. Hover a header and press **+** to start a thread in that project, or right-click it for more.
 - Filtering the sidebar by project shows a flat list.
 - Cards are two lines: the title, then the project, terminals, pull request, and issue. A thread on another machine shows that machine's icon before its provider icon.
 - You can still drag a thread between sections to pin, unpin, settle, un-settle, or wake it, and reorder pinned threads. Turn the Working section off for your saved order and a flat list.
