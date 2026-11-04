@@ -37,6 +37,7 @@ While enabled, Active is sorted by most recent return (manual reordering is paus
 
 - Click a project header to collapse it; the open thread stays visible. Each device keeps its own choice. Hover a header and press **+** to start a thread in that project, or right-click it for more.
 - Filtering the sidebar by project shows a flat list.
+- Threads waiting on an approval, an answer, or a guest's message, ones that failed or hit a usage limit, and snoozed threads that just woke collect under **Needs you** above the groups, so a collapsed project never hides them.
 - Cards are two lines: the title, then the project, terminals, pull request, and issue. A thread on another machine shows that machine's icon before its provider icon.
 - You can still drag a thread between sections to pin, unpin, settle, un-settle, or wake it, and reorder pinned threads. Turn the Working section off for your saved order and a flat list.
 

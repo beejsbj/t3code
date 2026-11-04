@@ -1,5 +1,6 @@
 import { CollapsibleSectionHeader } from "../ui/collapsible-section-header";
 import { useSortable } from "@dnd-kit/sortable";
+import { T } from "gt-react";
 import { CSS } from "@dnd-kit/utilities";
 import { type ReactNode, useLayoutEffect } from "react";
 import { cn } from "~/lib/utils";
@@ -106,6 +107,35 @@ export function SidebarDragBoundary(props: {
           />
         </div>
       ) : null}
+    </SortableSidebarMarker>
+  );
+}
+
+export function SidebarAttentionHeader(props: { count: number }) {
+  return (
+    <SortableSidebarMarker
+      marker="attention-header"
+      data-testid="sidebar-attention-header"
+      className="h-7"
+    >
+      <div className="flex h-7 items-center gap-2 px-(--sidebar-row-content-inset) text-xs font-medium text-warning-foreground">
+        <span className="shrink-0">
+          <T context="sidebar section: threads waiting on the user">Needs you</T>
+        </span>
+        <span className="shrink-0 tabular-nums opacity-70">{props.count}</span>
+      </div>
+    </SortableSidebarMarker>
+  );
+}
+
+export function SidebarAttentionDivider() {
+  return (
+    <SortableSidebarMarker
+      marker="attention-divider"
+      data-testid="sidebar-attention-divider"
+      className="mx-2.5 flex h-4 items-center"
+    >
+      <div role="separator" className="h-px w-full bg-sidebar-border" />
     </SortableSidebarMarker>
   );
 }
