@@ -88,6 +88,7 @@ See [00_development.md](docs/operations/00_development.md) for setup, ports, see
 
 ## Pull requests
 
+- This checkout belongs to the `beejsbj/t3code` fork. Create and review pull requests only in `beejsbj/t3code`, using the fork's `main` as the base, unless the developer explicitly names another repository. Never open or comment on pull requests in `pingdotgg/t3code` by default.
 - Never make a PR unless the developer explicitly asks you to do so.
 - `origin` is not always GitHub. Check `git remote get-url origin` before your first forge command and use that forge's CLI and skill. See [Forge mirror](docs/operations/00_development.md#forge-mirror-optional).
 - Conventional commit titles, plain language: `fix(web): new threads no longer spike CPU`.
