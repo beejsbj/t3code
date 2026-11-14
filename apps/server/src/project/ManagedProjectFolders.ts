@@ -284,9 +284,7 @@ const make = Effect.gen(function* () {
     return Option.some({ projectRoot, threadRoot: configured ?? projectRoot });
   });
   const scratchRoot = scratchRoots.pipe(Effect.map(Option.map((roots) => roots.projectRoot)));
-  const scratchThreadRoot = scratchRoots.pipe(
-    Effect.map(Option.map((roots) => roots.threadRoot)),
-  );
+  const scratchThreadRoot = scratchRoots.pipe(Effect.map(Option.map((roots) => roots.threadRoot)));
 
   const makeScratchFolder = (folder: string) =>
     fileSystem

@@ -348,9 +348,7 @@ it.effect("uses the scratchDirectory setting when T3CODE_SCRATCH_DIR is unset", 
       );
       assert.equal(path.dirname(folder), scratchDirectory);
       assert.isTrue(yield* fs.exists(folder));
-    }).pipe(
-      Effect.provide(layer(baseDir, { scratchDirectorySetting: scratchDirectory })),
-    );
+    }).pipe(Effect.provide(layer(baseDir, { scratchDirectorySetting: scratchDirectory })));
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
@@ -420,7 +418,9 @@ it.effect("rejects a scratchDirectory setting inside a Git checkout", () =>
       assert.isTrue(Option.isNone(yield* scratch.scratchRoot));
       assert.isTrue(Option.isNone(yield* scratch.scratchThreadRoot));
       assert.isFalse(yield* fs.exists(scratchDirectory));
-    }).pipe(Effect.provide(layer(path.join(root, "data"), { scratchDirectorySetting: scratchDirectory })));
+    }).pipe(
+      Effect.provide(layer(path.join(root, "data"), { scratchDirectorySetting: scratchDirectory })),
+    );
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
