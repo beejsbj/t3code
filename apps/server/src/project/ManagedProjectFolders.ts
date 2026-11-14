@@ -5,12 +5,12 @@ import {
   type ThreadId,
   VcsProcessSpawnError,
 } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { newProjectFolderName } from "@t3tools/shared/path";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Crypto from "effect/Crypto";
 import * as DateTime from "effect/DateTime";
-import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
@@ -21,9 +21,11 @@ import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 
 import * as ServerConfig from "../config.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ProjectService from "./ProjectService.ts";
+import { resolveScratchDirectory } from "./scratchDirectory.ts";
 
 export class ScratchUnavailableError extends Schema.TaggedError<ScratchUnavailableError>()(
   "ScratchUnavailableError",
@@ -89,7 +91,10 @@ export type NamedProjectError = NamedProjectFolderError | NamedProjectCreateErro
 export class ManagedProjectFolders extends Context.Service<
   ManagedProjectFolders,
   {
+    /** Workspace root of the No project project. */
     readonly scratchRoot: Effect.Effect<Option.Option<string>>;
+    /** Where new No project threads get their folders: the configured directory, else scratchRoot. */
+    readonly scratchThreadRoot: Effect.Effect<Option.Option<string>>;
     readonly ensureScratchProject: Effect.Effect<{ readonly projectId: ProjectId }, ScratchError>;
     readonly isScratchProject: (projectId: ProjectId) => Effect.Effect<boolean>;
     readonly folderForThread: (input: {
@@ -209,6 +214,8 @@ const make = Effect.gen(function* () {
   const git = yield* GitVcsDriver.GitVcsDriver;
   const projects = yield* ProjectService.ProjectService;
   const crypto = yield* Crypto.Crypto;
+  const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const homeDir = yield* HostProcess.HomeDirectory;
 
   // Non-recursive mkdir atomically claims a name; racers move on after AlreadyExists.
   const claimFreeFolder = Effect.fnUntraced(function* <E>(
@@ -231,33 +238,55 @@ const make = Effect.gen(function* () {
   });
 
   // Both the project root and thread folders must stay outside checkouts to avoid inheriting Git state.
-  const [probe, invalidate] = yield* Effect.cachedInvalidateWithTTL(
+  // A directory that does not exist yet is judged by its nearest existing ancestor.
+  const checkOutsideCheckout = (directory: string) =>
     Effect.gen(function* () {
-      const directories = [config.baseDir];
-      if (config.scratchDir !== undefined) {
-        let existing = config.scratchDir;
-        while (!(yield* fileSystem.exists(existing))) {
-          const parent = path.dirname(existing);
-          if (parent === existing) break;
-          existing = parent;
-        }
-        directories.push(existing);
+      let existing = directory;
+      while (!(yield* fileSystem.exists(existing))) {
+        const parent = path.dirname(existing);
+        if (parent === existing) break;
+        existing = parent;
       }
-      for (const directory of directories) {
-        const isRepository = yield* gitWorkflow
-          .isRepository(directory)
-          .pipe(Effect.catchIf(isGitMissing, () => Effect.succeed(false)));
-        if (isRepository) return Option.none<string>();
-      }
-      return Option.some(path.resolve(config.baseDir, "scratch"));
+      const isRepository = yield* gitWorkflow
+        .isRepository(existing)
+        .pipe(Effect.catchIf(isGitMissing, () => Effect.succeed(false)));
+      return !isRepository;
     }).pipe(
       Effect.catchCause((cause) =>
-        Cause.hasInterrupts(cause) ? Effect.interrupt : Effect.succeed(Option.none<string>()),
+        Cause.hasInterrupts(cause) ? Effect.interrupt : Effect.succeed(false),
       ),
-    ),
-    Duration.infinity,
+    );
+  // The configured directory can change with settings, so results are kept per directory.
+  const outsideCheckout = new Map<string, boolean>();
+  const isOutsideCheckout = (directory: string) => {
+    const known = outsideCheckout.get(directory);
+    return known !== undefined
+      ? Effect.succeed(known)
+      : checkOutsideCheckout(directory).pipe(
+          Effect.tap((result) => Effect.sync(() => outsideCheckout.set(directory, result))),
+        );
+  };
+
+  const configuredScratchDirectory = Effect.gen(function* () {
+    const settings = yield* serverSettings.getSettings.pipe(
+      Effect.orElseSucceed(() => ({ scratchDirectory: "" })),
+    );
+    return resolveScratchDirectory(config.scratchDir, settings.scratchDirectory, path, homeDir);
+  });
+
+  // The Scratch project stays at <baseDir>/scratch whatever the setting, so there is one No project;
+  // only the folders of its threads move to the configured directory.
+  const scratchRoots = Effect.gen(function* () {
+    if (!(yield* isOutsideCheckout(config.baseDir))) return Option.none();
+    const projectRoot = path.resolve(config.baseDir, "scratch");
+    const configured = yield* configuredScratchDirectory;
+    if (configured !== null && !(yield* isOutsideCheckout(configured))) return Option.none();
+    return Option.some({ projectRoot, threadRoot: configured ?? projectRoot });
+  });
+  const scratchRoot = scratchRoots.pipe(Effect.map(Option.map((roots) => roots.projectRoot)));
+  const scratchThreadRoot = scratchRoots.pipe(
+    Effect.map(Option.map((roots) => roots.threadRoot)),
   );
-  const scratchRoot = probe.pipe(Effect.onInterrupt(() => invalidate));
 
   const makeScratchFolder = (folder: string) =>
     fileSystem
@@ -331,10 +360,10 @@ const make = Effect.gen(function* () {
   const folderForThread: ManagedProjectFolders["Service"]["folderForThread"] = Effect.fn(
     "ManagedProjectFolders.folderForThread",
   )(function* (input) {
-    const root = yield* scratchRoot;
-    if (Option.isNone(root)) return Option.none();
-    if (!(yield* isScratchRoot(input.projectId, root.value))) return Option.none();
-    const threadRoot = config.scratchDir ?? root.value;
+    const roots = yield* scratchRoots;
+    if (Option.isNone(roots)) return Option.none();
+    if (!(yield* isScratchRoot(input.projectId, roots.value.projectRoot))) return Option.none();
+    const threadRoot = roots.value.threadRoot;
     const date = DateTime.formatIso(yield* DateTime.now).slice(0, 10);
     const words = folderWords(input.text);
     const id = input.threadId.toLowerCase().replace(/[^a-z0-9]/g, "");
@@ -475,6 +504,7 @@ const make = Effect.gen(function* () {
 
   return ManagedProjectFolders.of({
     scratchRoot,
+    scratchThreadRoot,
     ensureScratchProject,
     isScratchProject,
     folderForThread,

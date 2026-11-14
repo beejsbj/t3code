@@ -69,14 +69,17 @@ const make = Effect.gen(function* () {
       .pipe(Effect.mapError(fail("Could not read the thread's project.")));
     const folder = thread.worktreePath ?? Option.getOrUndefined(project)?.workspaceRoot;
     const scratchRoot = Option.getOrUndefined(yield* managedFolders.scratchRoot);
+    const scratchThreadRoot = Option.getOrUndefined(yield* managedFolders.scratchThreadRoot);
     const isScratch = yield* managedFolders.isScratchProject(thread.projectId);
     // A thread already rooted at its folder is a partial earlier promotion; finish it.
     const alreadyPromoted =
       Option.isSome(project) && project.value.workspaceRoot === folder && !isScratch;
+    // Thread folders live in the configured directory; ones made before it was set stay in scratchRoot.
+    const folderParent = folder === undefined ? undefined : path.dirname(folder);
     if (
       folder === undefined ||
       scratchRoot === undefined ||
-      path.dirname(folder) !== scratchRoot ||
+      (folderParent !== scratchRoot && folderParent !== scratchThreadRoot) ||
       !(isScratch || alreadyPromoted)
     ) {
       return yield* new ScratchThreadPromotionError({

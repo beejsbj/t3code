@@ -42,6 +42,7 @@ import {
   createTranscriptJsonSelector,
   TranscriptJsonLimitError,
 } from "./AgentSessionJson.ts";
+import { resolveScratchDirectory } from "./scratchDirectory.ts";
 
 const TRANSCRIPT_PREFIX_BYTES = 32 * 1024;
 const METADATA_READ_BYTES = 8 * 1024;
@@ -734,17 +735,31 @@ export const make = Effect.gen(function* () {
     path.join(homeDir, "Downloads"),
     path.join(homeDir, "Documents", "Codex"),
   ];
-  if (serverConfig.scratchDir !== undefined) {
-    const scratchDir = path.resolve(serverConfig.scratchDir);
+  // No project thread folders: T3CODE_SCRATCH_DIR, else the scratchDirectory setting, read per scan.
+  let scratchAncestors: ReadonlyArray<string> = [];
+  const refreshScratchAncestors = Effect.gen(function* () {
+    const settings = yield* serverSettings.getSettings.pipe(
+      Effect.orElseSucceed(() => ({ scratchDirectory: "" })),
+    );
+    const scratchDir = resolveScratchDirectory(
+      serverConfig.scratchDir,
+      settings.scratchDirectory,
+      path,
+      homeDir,
+    );
+    if (scratchDir === null) {
+      scratchAncestors = [];
+      return;
+    }
     const realScratchDir = yield* fileSystem
       .realPath(scratchDir)
       .pipe(Effect.orElseSucceed(() => scratchDir));
-    excludedProjectAncestors.push(scratchDir, realScratchDir);
-  }
+    scratchAncestors = [scratchDir, realScratchDir];
+  });
 
   const isExcludedProjectPath = (candidatePath: string) =>
     excludedProjectRoots.has(normalizeProjectPathForComparison(candidatePath)) ||
-    excludedProjectAncestors.some((ancestor) =>
+    [...excludedProjectAncestors, ...scratchAncestors].some((ancestor) =>
       normalizeForWorktreeMatch(candidatePath, foldWorktreeCase).startsWith(
         normalizeForWorktreeMatch(ancestor, foldWorktreeCase),
       ),
@@ -1393,6 +1408,7 @@ export const make = Effect.gen(function* () {
   let cachedCandidates: ReadonlyArray<RawCandidate> | null = null;
 
   const scan: AgentSessionScanner["Service"]["scan"] = Effect.gen(function* () {
+    yield* refreshScratchAncestors;
     const { candidates: raw, truncated } = yield* collectCandidates();
     cachedCandidates = raw;
 
@@ -1515,6 +1531,7 @@ export const make = Effect.gen(function* () {
     workspaceRoot: string,
     completedSources: ReadonlyArray<AgentSessionImportSource>,
   ) {
+    yield* refreshScratchAncestors;
     const root = path.resolve(expandHomePath(workspaceRoot, homeDir));
     const realRoot = yield* fileSystem.realPath(root).pipe(Effect.orElseSucceed(() => root));
     if (isExcludedProjectPath(root) || isExcludedProjectPath(realRoot)) return Stream.empty;
