@@ -3,11 +3,9 @@ import * as Path from "effect/Path";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 
 /**
- * Where new No project threads get their folders. T3CODE_SCRATCH_DIR (already
- * resolved by the CLI config) wins over the `scratchDirectory` setting, which a
- * GUI-launched desktop server can read when it inherits no shell environment.
- * Null means the default, `<baseDir>/scratch`; a setting that is not absolute on
- * this host, or is a filesystem root, is ignored.
+ * Folder for new No project threads: T3CODE_SCRATCH_DIR, else the `scratchDirectory` setting
+ * (a Dock-launched desktop server sees no shell environment). Null means `<baseDir>/scratch`;
+ * a setting that is relative on this host or a filesystem root is ignored.
  */
 export function resolveScratchDirectory(
   envDirectory: string | undefined,

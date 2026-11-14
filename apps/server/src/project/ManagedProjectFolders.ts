@@ -239,8 +239,8 @@ const make = Effect.gen(function* () {
 
   // Both the project root and thread folders must stay outside checkouts to avoid inheriting Git state.
   // A directory that does not exist yet is judged by its nearest existing ancestor.
-  const checkOutsideCheckout = (directory: string) =>
-    Effect.gen(function* () {
+  const checkOutsideCheckout = Effect.fn("ManagedProjectFolders.checkOutsideCheckout")(
+    function* (directory: string) {
       let existing = directory;
       while (!(yield* fileSystem.exists(existing))) {
         const parent = path.dirname(existing);
@@ -251,11 +251,11 @@ const make = Effect.gen(function* () {
         .isRepository(existing)
         .pipe(Effect.catchIf(isGitMissing, () => Effect.succeed(false)));
       return !isRepository;
-    }).pipe(
-      Effect.catchCause((cause) =>
-        Cause.hasInterrupts(cause) ? Effect.interrupt : Effect.succeed(false),
-      ),
-    );
+    },
+    Effect.catchCause((cause) =>
+      Cause.hasInterrupts(cause) ? Effect.interrupt : Effect.succeed(false),
+    ),
+  );
   // The configured directory can change with settings, so results are kept per directory.
   const outsideCheckout = new Map<string, boolean>();
   const isOutsideCheckout = (directory: string) => {
