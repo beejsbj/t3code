@@ -1463,7 +1463,9 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
                   aria-hidden
                   className={cn(
                     "size-1.5 rounded-full",
-                    status === "working" ? "bg-info" : "bg-sidebar-muted-foreground/50",
+                    status === "working" || status === "preparing"
+                      ? "bg-info"
+                      : "bg-sidebar-muted-foreground/50",
                   )}
                 />
               </span>
@@ -1549,12 +1551,13 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
                       <TopStatusIcon icon={topStatus.icon} className="size-3" />
                       {topStatus.label}
                     </span>
-                  ) : strip && (status === "working" || status === "waiting") ? (
+                  ) : strip &&
+                    (status === "preparing" || status === "working" || status === "waiting") ? (
                     <span className="text-2xs">
                       <WorkingDuration
                         environmentId={thread.environmentId}
                         startedAt={
-                          status === "working"
+                          status !== "waiting"
                             ? resolveWorkingStartedAt(thread)
                             : (thread.latestRun?.completedAt ?? null)
                         }
