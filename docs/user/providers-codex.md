@@ -17,6 +17,28 @@ Run `codex login` on the environment's machine, then add a Codex instance in **S
 
 If provider status checks time out on a slower machine, set `T3CODE_CODEX_PROBE_TIMEOUT_MS=60000` in the server environment and restart. See [Provider check timeouts](./install.md#provider-check-timeouts).
 
+## Projectless threads in other Codex clients
+
+Codex clients sharing the same Codex home can display T3 Code's **No project**
+threads as separate projects. To choose where new projectless threads work, set
+`T3CODE_SCRATCH_DIR` on the machine running the T3 server and restart it. For
+Codex clients that recognize dated folders under `~/Documents/Codex`, start with:
+
+```bash
+T3CODE_SCRATCH_DIR="$HOME/Documents/Codex" t3
+```
+
+For a background service, set the variable in its
+[service environment file](./background-service.md). Desktop launches must inherit
+the variable too; setting it only in a provider's environment does not configure
+the T3 server.
+
+Choose a directory outside Git repositories; inside one, threads without a
+project are turned off. The setting applies to all new projectless threads on
+that server. Existing threads keep their directories and files. Unset the
+variable to use the default T3 scratch directory for new threads again. Codex's directory recognition can change between releases, and
+this does not reclassify older threads in Codex.
+
 ## Use multiple accounts
 
 Add another ChatGPT account in **Settings → Providers**, or configure multiple CLI logins with a **shadow home** so work and personal accounts can continue the same threads:
