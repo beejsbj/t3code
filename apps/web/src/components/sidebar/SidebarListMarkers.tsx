@@ -1,5 +1,6 @@
 import { CollapsibleSectionHeader } from "../ui/collapsible-section-header";
 import { useSortable } from "@dnd-kit/sortable";
+import { T } from "gt-react";
 import { CSS } from "@dnd-kit/utilities";
 import { type ReactNode, useLayoutEffect } from "react";
 import { cn } from "~/lib/utils";
@@ -56,7 +57,10 @@ export function SidebarSectionPlaceholder(props: {
       marker={props.marker}
       data-testid={`sidebar-${props.marker}`}
       className="relative mx-0.5 -mb-px h-0"
-      revealOverflow={props.marker === "settled-placeholder" && props.showHint}
+      // Revealing on every drag scrolls the list out from under the pointer.
+      revealOverflow={
+        props.marker === "settled-placeholder" && props.showHint && props.isDropTarget
+      }
     >
       {props.showHint ? (
         <div
@@ -123,7 +127,9 @@ export function SidebarAttentionHeader(props: { count: number }) {
       className="h-7"
     >
       <div className="flex h-7 items-center gap-2 px-(--sidebar-row-content-inset) text-xs font-medium text-warning-foreground">
-        <span className="shrink-0">Needs you</span>
+        <span className="shrink-0">
+          <T context="sidebar section: threads waiting on the user">Needs you</T>
+        </span>
         <span className="shrink-0 tabular-nums opacity-70">{props.count}</span>
       </div>
     </SortableSidebarMarker>
@@ -165,8 +171,6 @@ export function SidebarSectionHeader(props: {
       className={cn("relative mx-0.5 h-8", props.className)}
     >
       <CollapsibleSectionHeader
-        role="treeitem"
-        tabIndex={-1}
         data-sidebar-row={`shelf:${shelf}`}
         onClick={props.toggle.onToggle}
         expanded={props.toggle.expanded}

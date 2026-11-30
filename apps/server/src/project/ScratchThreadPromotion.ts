@@ -5,8 +5,9 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
@@ -48,8 +49,11 @@ const make = Effect.gen(function* () {
   const projects = yield* ProjectService.ProjectService;
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
-  const crypto = yield* Crypto.Crypto;
+  const random = yield* SecureRandom.SecureRandom;
   const path = yield* Path.Path;
+  const fileSystem = yield* FileSystem.FileSystem;
+  const realPath = (folder: string) =>
+    fileSystem.realPath(folder).pipe(Effect.orElseSucceed(() => folder));
 
   const fail = (reason: string) => (cause: unknown) =>
     new ScratchThreadPromotionError({ reason, cause });
@@ -68,15 +72,17 @@ const make = Effect.gen(function* () {
       .getById(thread.projectId)
       .pipe(Effect.mapError(fail("Could not read the thread's project.")));
     const folder = thread.worktreePath ?? Option.getOrUndefined(project)?.workspaceRoot;
-    const scratchRoot = Option.getOrUndefined(yield* managedFolders.scratchRoot);
     const isScratch = yield* managedFolders.isScratchProject(thread.projectId);
     // A thread already rooted at its folder is a partial earlier promotion; finish it.
     const alreadyPromoted =
       Option.isSome(project) && project.value.workspaceRoot === folder && !isScratch;
+    const scratchParents = yield* Effect.forEach(
+      yield* managedFolders.scratchThreadParents,
+      realPath,
+    );
     if (
       folder === undefined ||
-      scratchRoot === undefined ||
-      path.dirname(folder) !== scratchRoot ||
+      !scratchParents.includes(yield* realPath(path.dirname(folder))) ||
       !(isScratch || alreadyPromoted)
     ) {
       return yield* new ScratchThreadPromotionError({
@@ -128,9 +134,7 @@ const make = Effect.gen(function* () {
     );
   });
 
-  const randomId = crypto
-    .randomUUIDv4()
-    .pipe(Effect.mapError(fail("Could not create an id for the project.")));
+  const randomId = random.uuidV4();
 
   // bootstrap returns the project that already owns the folder, so retries reuse it.
   const createProject = Effect.fn("ScratchThreadPromotion.createProject")(function* (

@@ -1,14 +1,24 @@
 import { assert, it } from "@effect/vitest";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { CommandId, ProjectId, ThreadId, VcsProcessSpawnError } from "@t3tools/contracts";
+import {
+  CommandId,
+  ProjectId,
+  ThreadId,
+  VcsProcessSpawnError,
+  VcsProcessTimeoutError,
+} from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
+import { ChildProcessSpawner } from "effect/process";
 import * as Scope from "effect/Scope";
 
 import * as ServerConfig from "../config.ts";
@@ -51,8 +61,10 @@ const layerEnrichment = ProjectEnrichmentService.layer.pipe(
 const layerRealGit = GitVcsDriver.layer.pipe(Layer.provide(VcsProcess.layer));
 
 interface HarnessOptions {
+  readonly scratchDir?: string;
+  readonly scratchDirectorySetting?: string;
   readonly vcsProcess?: Layer.Layer<VcsProcess.VcsProcess>;
-  readonly git?: Layer.Layer<GitVcsDriver.GitVcsDriver>;
+  readonly git?: typeof layerRealGit;
   readonly projects?: (
     real: ProjectService.ProjectService["Service"],
   ) => ProjectService.ProjectService["Service"];
@@ -74,9 +86,22 @@ const layer = (baseDir: string, options?: HarnessOptions) =>
     Layer.provideMerge(layerGitWorkflow(options?.vcsProcess)),
     Layer.provideMerge(options?.git ?? layerRealGit),
     Layer.provideMerge(SqlitePersistence.layerMemory),
-    Layer.provideMerge(ServerSettings.layerTest()),
-    Layer.provideMerge(ServerConfig.layerTest(baseDir, baseDir)),
-    Layer.provideMerge(NodeServices.layer),
+    Layer.provideMerge(
+      ServerSettings.layerTest(
+        options?.scratchDirectorySetting === undefined
+          ? {}
+          : { scratchDirectory: options.scratchDirectorySetting },
+      ),
+    ),
+    Layer.provideMerge(
+      Layer.effect(
+        ServerConfig.ServerConfig,
+        ServerConfig.ServerConfig.pipe(
+          Effect.map((config) => ({ ...config, scratchDir: options?.scratchDir })),
+        ),
+      ).pipe(Layer.provide(ServerConfig.layerTest(baseDir, baseDir))),
+    ),
+    Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
 
 const withScratch = <A, E>(
@@ -96,7 +121,7 @@ const withScratch = <A, E>(
     const fileSystem = yield* FileSystem.FileSystem;
     const baseDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-managed-folders-" });
     return yield* body({ baseDir }).pipe(Effect.provide(layer(baseDir, options)));
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
 
 const git = (cwd: string, args: ReadonlyArray<string>) =>
   ProcessRunner.ProcessRunner.pipe(
@@ -109,23 +134,38 @@ const requireRoot = Effect.gen(function* () {
   return Option.getOrThrow(yield* scratch.scratchRoot);
 });
 
-it.effect("offers nothing when the data dir sits inside a Git checkout", () =>
-  Effect.gen(function* () {
+it.effect("offers nothing, and says why once, when the data dir sits inside a Git checkout", () => {
+  const warnings: string[] = [];
+  const logger = Logger.make(({ logLevel, message }) => {
+    if (logLevel === "Warn") warnings.push(String(message));
+  });
+  return Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const checkout = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-scratch-repo-" });
     yield* git(checkout, ["init", "--quiet"]);
     const baseDir = path.join(checkout, ".t3");
     yield* fileSystem.makeDirectory(baseDir);
+    const repositoryRoot = (yield* git(baseDir, ["rev-parse", "--show-toplevel"])).stdout.trim();
     yield* Effect.gen(function* () {
       const scratch = yield* ManagedProjectFolders.ManagedProjectFolders;
       assert.isTrue(Option.isNone(yield* scratch.scratchRoot));
       assert.isFalse(yield* scratch.isScratchProject(ProjectId.make("project:any")));
       const failure = yield* Effect.flip(scratch.ensureScratchProject);
       assert.equal(failure._tag, "ScratchUnavailableError");
-    }).pipe(Effect.provide(layer(baseDir)));
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
+      assert.include(failure.message, baseDir);
+      // The root prefixes the data dir, so it must appear on its own.
+      assert.include(failure.message.replaceAll(baseDir, ""), repositoryRoot);
+      yield* Effect.flip(scratch.ensureScratchProject);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(layer(baseDir), Logger.layer([logger], { mergeWithExisting: false })),
+      ),
+    );
+    assert.equal(warnings.length, 1);
+    assert.include(warnings[0], baseDir);
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
+});
 
 it.effect("offers a Scratch folder when Git is not installed", () =>
   withScratch(
@@ -151,6 +191,44 @@ it.effect("offers a Scratch folder when Git is not installed", () =>
             }),
           ),
       }),
+    },
+  ),
+);
+
+it.effect("offers the Scratch folder once a Git check that timed out is asked again", () =>
+  withScratch(
+    ({ baseDir }) =>
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const scratch = yield* ManagedProjectFolders.ManagedProjectFolders;
+        assert.isTrue(Option.isNone(yield* scratch.scratchRoot));
+        assert.equal(yield* requireRoot, path.resolve(baseDir, "scratch"));
+      }),
+    {
+      vcsProcess: Layer.effect(
+        VcsProcess.VcsProcess,
+        Effect.map(VcsProcess.make, (real) => {
+          let timedOut = false;
+          return VcsProcess.VcsProcess.of({
+            run: (input) =>
+              Effect.suspend(() => {
+                if (timedOut) return real.run(input);
+                timedOut = true;
+                return Effect.fail(
+                  new VcsProcessTimeoutError({
+                    operation: input.operation,
+                    command: input.command,
+                    cwd: input.cwd,
+                    timeoutMs: 5_000,
+                  }),
+                );
+              }),
+          });
+        }),
+      ).pipe(
+        Layer.provide(ProcessRunner.layer),
+        Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      ),
     },
   ),
 );
@@ -255,8 +333,134 @@ it.effect("gives each Scratch thread its own folder, named from its message", ()
       );
       assert.equal(path.dirname(pasted), root);
       assert.isAtMost(path.basename(pasted).length, 80);
+
+      const accented = Option.getOrThrow(
+        yield* scratch.folderForThread({
+          projectId,
+          threadId: ThreadId.make("thread-diacritics"),
+          text: "tìm kiếm skill",
+        }),
+      );
+      assert.match(path.basename(accented), /^\d{4}-\d{2}-\d{2}-tim-kiem-skill-/);
     }),
   ),
+);
+
+it.effect("uses a configured directory without changing the Scratch project", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-scratch-custom-" });
+    const baseDir = path.join(root, "data");
+    const scratchDir = path.join(root, "custom", "chats");
+    yield* Effect.gen(function* () {
+      const scratch = yield* ManagedProjectFolders.ManagedProjectFolders;
+      const projects = yield* ProjectService.ProjectService;
+      const { projectId } = yield* scratch.ensureScratchProject;
+      const project = Option.getOrThrow(yield* projects.getById(projectId));
+      assert.equal(project.workspaceRoot, path.join(baseDir, "scratch"));
+      assert.isTrue(yield* scratch.isScratchProject(projectId));
+      const folders = yield* Effect.forEach(
+        ["thread:a:12345678", "thread:b:12345678"],
+        (threadId) =>
+          scratch.folderForThread({ projectId, threadId: ThreadId.make(threadId), text: "Hello" }),
+      );
+      const paths = folders.map(Option.getOrThrow);
+      assert.equal(new Set(paths).size, 2);
+      for (const folder of paths) {
+        assert.equal(path.dirname(folder), scratchDir);
+        assert.isTrue(yield* fs.exists(folder));
+      }
+      assert.deepEqual(yield* fs.readDirectory(project.workspaceRoot), []);
+    }).pipe(Effect.provide(layer(baseDir, { scratchDir })));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("rejects a configured Scratch directory inside a Git checkout", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-scratch-custom-repo-" });
+    const checkout = path.join(root, "repo");
+    yield* fs.makeDirectory(checkout);
+    yield* git(checkout, ["init", "--quiet"]);
+    const scratchDir = path.join(checkout, "missing", "chats");
+    for (const options of [{ scratchDir }, { scratchDirectorySetting: scratchDir }]) {
+      yield* Effect.gen(function* () {
+        const scratch = yield* ManagedProjectFolders.ManagedProjectFolders;
+        assert.isTrue(Option.isNone(yield* scratch.scratchRoot));
+        assert.deepEqual(yield* scratch.scratchThreadParents, []);
+        const failure = yield* Effect.flip(scratch.ensureScratchProject);
+        assert.equal(failure._tag, "ScratchUnavailableError");
+        assert.include(failure.message, `folder ${scratchDir}`);
+        assert.isFalse(yield* fs.exists(scratchDir));
+      }).pipe(Effect.provide(layer(path.join(root, "data"), options)));
+    }
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("uses the scratchDirectory setting, and T3CODE_SCRATCH_DIR over it", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-scratch-setting-" });
+    const baseDir = path.join(root, "data");
+    const fromEnv = path.join(root, "from-env");
+    const fromSetting = path.join(root, "from-setting");
+    for (const [options, expected] of [
+      [{ scratchDirectorySetting: fromSetting }, fromSetting],
+      [{ scratchDir: fromEnv, scratchDirectorySetting: fromSetting }, fromEnv],
+    ] as const) {
+      yield* Effect.gen(function* () {
+        const scratch = yield* ManagedProjectFolders.ManagedProjectFolders;
+        const projects = yield* ProjectService.ProjectService;
+        const { projectId } = yield* scratch.ensureScratchProject;
+        const project = Option.getOrThrow(yield* projects.getById(projectId));
+        assert.equal(project.workspaceRoot, path.join(baseDir, "scratch"));
+        assert.deepEqual(yield* scratch.scratchThreadParents, [project.workspaceRoot, expected]);
+        const folder = Option.getOrThrow(
+          yield* scratch.folderForThread({
+            projectId,
+            threadId: ThreadId.make(`thread:${path.basename(expected)}:12345678`),
+            text: "Hello",
+          }),
+        );
+        assert.equal(path.dirname(folder), expected);
+      }).pipe(Effect.provide(layer(baseDir, options)));
+    }
+    // T3CODE_SCRATCH_DIR won the second run, so only the first run's folder is here.
+    assert.equal((yield* fs.readDirectory(fromSetting)).length, 1);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("follows a scratchDirectory change without a restart", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-scratch-setting-change-" });
+    const baseDir = path.join(root, "data");
+    const scratchDirectory = path.join(root, "Chats");
+    yield* Effect.gen(function* () {
+      const scratch = yield* ManagedProjectFolders.ManagedProjectFolders;
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const { projectId } = yield* scratch.ensureScratchProject;
+      const folderFor = (threadId: string) =>
+        scratch
+          .folderForThread({ projectId, threadId: ThreadId.make(threadId), text: "Hello" })
+          .pipe(Effect.map(Option.getOrThrow));
+      assert.equal(
+        path.dirname(yield* folderFor("thread:before:12345678")),
+        path.join(baseDir, "scratch"),
+      );
+      yield* settings.updateSettings({ scratchDirectory });
+      assert.equal(path.dirname(yield* folderFor("thread:after:12345678")), scratchDirectory);
+      yield* settings.updateSettings({ scratchDirectory: "" });
+      assert.equal(
+        path.dirname(yield* folderFor("thread:reset:12345678")),
+        path.join(baseDir, "scratch"),
+      );
+    }).pipe(Effect.provide(layer(baseDir)));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
 it.effect("leaves threads in other projects alone", () =>
@@ -288,6 +492,31 @@ it.effect("leaves threads in other projects alone", () =>
   ),
 );
 
+it.effect("still knows No project when its folder is the target of a symlinked Scratch", () =>
+  withScratch(({ baseDir }) =>
+    Effect.gen(function* () {
+      const scratch = yield* ManagedProjectFolders.ManagedProjectFolders;
+      const projects = yield* ProjectService.ProjectService;
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* requireRoot;
+      const target = path.join(baseDir, "visible-chats");
+      yield* fileSystem.makeDirectory(target);
+      yield* fileSystem.symlink(target, root);
+      const { projectId } = yield* scratch.ensureScratchProject;
+      yield* projects.update({
+        commandId: CommandId.make("command:point-at-target"),
+        projectId,
+        workspaceRoot: target,
+      });
+
+      assert.isTrue(yield* scratch.isScratchProject(projectId));
+      assert.equal((yield* scratch.ensureScratchProject).projectId, projectId);
+      assert.deepStrictEqual(yield* scratch.scratchRoot, Option.some(target));
+    }),
+  ),
+);
+
 const GIT_IDENTITY_KEYS = [
   "GIT_AUTHOR_NAME",
   "GIT_AUTHOR_EMAIL",
@@ -305,25 +534,15 @@ const withGitEnv = <A, E, R>(
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
     const emptyConfig = yield* fileSystem.makeTempFileScoped({ prefix: "t3-gitconfig-" });
-    return yield* Effect.acquireUseRelease(
-      Effect.sync(() => {
-        const saved = GIT_IDENTITY_KEYS.map((key) => [key, process.env[key]] as const);
-        for (const key of GIT_IDENTITY_KEYS) delete process.env[key];
-        Object.assign(process.env, {
-          GIT_CONFIG_GLOBAL: emptyConfig,
-          GIT_CONFIG_NOSYSTEM: "1",
-          ...env,
-        });
-        return saved;
+    const hostEnv: NodeJS.ProcessEnv = { ...(yield* HostProcess.Environment) };
+    for (const key of GIT_IDENTITY_KEYS) delete hostEnv[key];
+    return yield* effect.pipe(
+      Effect.provideService(HostProcess.Environment, {
+        ...hostEnv,
+        GIT_CONFIG_GLOBAL: emptyConfig,
+        GIT_CONFIG_NOSYSTEM: "1",
+        ...env,
       }),
-      () => effect,
-      (saved) =>
-        Effect.sync(() => {
-          for (const [key, value] of saved) {
-            if (value === undefined) delete process.env[key];
-            else process.env[key] = value;
-          }
-        }),
     );
   });
 
@@ -348,6 +567,12 @@ it.effect("starts a named project as a committed repository, and suffixes a take
         const path = yield* Path.Path;
         const root = path.resolve(baseDir, "projects");
         assert.equal(folders.namedProjectsRoot, root);
+        const attributes = path.join(baseDir, "crlf.gitattributes");
+        const crlfConfig = path.join(baseDir, "crlf.gitconfig");
+        yield* fileSystem.writeFileString(attributes, "* text=auto eol=crlf\n");
+        yield* git(baseDir, ["config", "--file", crlfConfig, "core.safecrlf", "true"]);
+        yield* git(baseDir, ["config", "--file", crlfConfig, "core.attributesFile", attributes]);
+        (yield* HostProcess.Environment).GIT_CONFIG_GLOBAL = crlfConfig;
 
         const first = yield* folders.createNamedProject({ name: "Pinball Stats" });
         const second = yield* folders.createNamedProject({ name: "pinball stats" });
@@ -420,7 +645,10 @@ it.effect("keeps a named project and reports why when Git cannot commit", () =>
           path.join(baseDir, "no-identity.gitconfig"),
           "[user]\n\tuseConfigOnly = true\n",
         );
-        process.env.GIT_CONFIG_GLOBAL = path.join(baseDir, "no-identity.gitconfig");
+        (yield* HostProcess.Environment).GIT_CONFIG_GLOBAL = path.join(
+          baseDir,
+          "no-identity.gitconfig",
+        );
 
         const result = yield* folders.createNamedProject({ name: "No Identity" });
 
@@ -430,6 +658,41 @@ it.effect("keeps a named project and reports why when Git cannot commit", () =>
         assert.isTrue(yield* fileSystem.exists(path.join(result.workspaceRoot, ".git")));
       }),
     ),
+  ),
+);
+
+it.effect("says Git is not installed when a named project cannot start Git", () =>
+  withScratch(
+    () =>
+      Effect.gen(function* () {
+        const folders = yield* ManagedProjectFolders.ManagedProjectFolders;
+
+        const failure = yield* Effect.flip(folders.createNamedProject({ name: "T3Code Test" }));
+
+        assert.strictEqual(
+          failure.message,
+          "Git isn't installed on this machine. Install Git to create a project.",
+        );
+      }),
+    {
+      git: GitVcsDriver.layer.pipe(
+        Layer.provide(
+          Layer.succeed(
+            ChildProcessSpawner.ChildProcessSpawner,
+            ChildProcessSpawner.make(() =>
+              Effect.fail(
+                PlatformError.systemError({
+                  _tag: "NotFound",
+                  module: "ChildProcess",
+                  method: "spawn",
+                  syscall: "spawn git",
+                }),
+              ),
+            ),
+          ),
+        ),
+      ),
+    },
   ),
 );
 
