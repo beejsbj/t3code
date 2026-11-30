@@ -7,6 +7,7 @@ import {
   VcsProcessSpawnError,
 } from "@t3tools/contracts";
 import { foldLatinDiacritics, newProjectFolderName } from "@t3tools/shared/path";
+import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -26,6 +27,7 @@ import * as ServerConfig from "../config.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ProjectService from "./ProjectService.ts";
+import { makeScratchDirectory } from "./scratchDirectory.ts";
 
 export class ScratchUnavailableError extends Schema.TaggedError<ScratchUnavailableError>()(
   "ScratchUnavailableError",
@@ -40,7 +42,7 @@ export class ScratchUnavailableError extends Schema.TaggedError<ScratchUnavailab
       return "Threads without a project are not available on this environment.";
     }
     if (this.scratchDir !== undefined) {
-      return `Threads without a project are off because T3CODE_SCRATCH_DIR ${this.scratchDir} is inside the Git repository ${this.repositoryRoot}. Point T3CODE_SCRATCH_DIR at a folder outside it, or unset it, then restart T3 Code.`;
+      return `Threads without a project are off because their folder ${this.scratchDir} (T3CODE_SCRATCH_DIR or the scratchDirectory setting) is inside the Git repository ${this.repositoryRoot}. Point it at a folder outside it, or unset it; a T3CODE_SCRATCH_DIR change needs a T3 Code restart.`;
     }
     return `Threads without a project are off because the T3 home ${this.baseDir} is inside the Git repository ${this.repositoryRoot}. If that repository was created by mistake, move ${this.repositoryRoot}/.git out of the way; otherwise point T3CODE_HOME (or --base-dir) at a folder outside it. Then restart T3 Code.`;
   }
@@ -74,7 +76,7 @@ export class ScratchProjectError extends Schema.TaggedError<ScratchProjectError>
 export const scratchFolderRoot = (baseDir: string, path: Path.Path) =>
   path.resolve(baseDir, "scratch");
 
-/** Folders whose children can be No project thread folders: the default root and T3CODE_SCRATCH_DIR. */
+/** Folders whose children can be No project thread folders: the default root and the configured folder. */
 export const scratchThreadParents = (
   config: { readonly baseDir: string; readonly scratchDir?: string | undefined },
   path: Path.Path,
@@ -125,6 +127,8 @@ export class ManagedProjectFolders extends Context.Service<
   ManagedProjectFolders,
   {
     readonly scratchRoot: Effect.Effect<Option.Option<string>>;
+    /** The No project's root and the configured thread folder; empty when No project is off. */
+    readonly scratchThreadParents: Effect.Effect<ReadonlyArray<string>>;
     readonly ensureScratchProject: Effect.Effect<{ readonly projectId: ProjectId }, ScratchError>;
     readonly isScratchProject: (projectId: ProjectId) => Effect.Effect<boolean>;
     readonly folderForThread: (input: {
@@ -244,6 +248,7 @@ const make = Effect.gen(function* () {
   const git = yield* GitVcsDriver.GitVcsDriver;
   const projects = yield* ProjectService.ProjectService;
   const random = yield* SecureRandom.SecureRandom;
+  const scratchDirectory = yield* makeScratchDirectory;
 
   // Non-recursive mkdir atomically claims a name; racers move on after AlreadyExists.
   const claimFreeFolder = Effect.fnUntraced(function* <E>(
@@ -270,47 +275,53 @@ const make = Effect.gen(function* () {
       .repositoryRoot(directory)
       .pipe(Effect.catchIf(isGitMissing, () => Effect.succeed(null)));
   // Scratch inside a checkout would inherit its git status and checkpoints; keep it outside work trees.
-  const [probe, invalidate] = yield* Effect.cachedInvalidateWithTTL(
-    Effect.gen(function* () {
-      const baseRepository = yield* repositoryRootOf(config.baseDir);
-      if (baseRepository !== null || config.scratchDir === undefined) {
-        return { repositoryRoot: baseRepository, scratchDir: undefined };
-      }
-      // The configured folder may not exist yet; ask Git about its nearest existing ancestor.
-      let existing = config.scratchDir;
-      while (!(yield* fileSystem.exists(existing)) && path.dirname(existing) !== existing) {
-        existing = path.dirname(existing);
-      }
-      return { repositoryRoot: yield* repositoryRootOf(existing), scratchDir: config.scratchDir };
-    }).pipe(
-      Effect.flatMap(
-        ({
-          repositoryRoot,
-          scratchDir,
-        }): Effect.Effect<Result.Result<string, ScratchUnavailableError>> => {
-          if (repositoryRoot === null) {
-            return Effect.succeed(Result.succeed(scratchFolderRoot(config.baseDir, path)));
-          }
-          const unavailable = new ScratchUnavailableError({
-            baseDir: config.baseDir,
+  // The scratchDirectory setting can change without a restart, so the check is cached per folder.
+  const probes = yield* Cache.makeWith(
+    (scratchDir: string | undefined) =>
+      Effect.gen(function* () {
+        const baseRepository = yield* repositoryRootOf(config.baseDir);
+        if (baseRepository !== null || scratchDir === undefined) {
+          return { repositoryRoot: baseRepository, scratchDir: undefined };
+        }
+        // The configured folder may not exist yet; ask Git about its nearest existing ancestor.
+        let existing = scratchDir;
+        while (!(yield* fileSystem.exists(existing)) && path.dirname(existing) !== existing) {
+          existing = path.dirname(existing);
+        }
+        return { repositoryRoot: yield* repositoryRootOf(existing), scratchDir };
+      }).pipe(
+        Effect.flatMap(
+          ({
             repositoryRoot,
             scratchDir,
-          });
-          return Effect.logWarning(unavailable.message).pipe(Effect.as(Result.fail(unavailable)));
-        },
+          }): Effect.Effect<Result.Result<string, ScratchUnavailableError>> => {
+            if (repositoryRoot === null) {
+              return Effect.succeed(Result.succeed(scratchFolderRoot(config.baseDir, path)));
+            }
+            const unavailable = new ScratchUnavailableError({
+              baseDir: config.baseDir,
+              repositoryRoot,
+              scratchDir,
+            });
+            return Effect.logWarning(unavailable.message).pipe(Effect.as(Result.fail(unavailable)));
+          },
+        ),
       ),
-    ),
-    // A failed git check (say, a timeout on a busy machine) is not an answer; ask again next time.
-    Exit.match({ onSuccess: () => Duration.infinity, onFailure: () => Duration.zero }),
+    {
+      capacity: 8,
+      // A failed git check (say, a timeout on a busy machine) is not an answer; ask again next time.
+      timeToLive: Exit.match({ onSuccess: () => Duration.infinity, onFailure: () => Duration.zero }),
+    },
   );
-  const scratchProbe = probe.pipe(
-    Effect.catchCause((cause) =>
-      Cause.hasInterrupts(cause)
-        ? Effect.interrupt
-        : Effect.succeed(Result.fail(new ScratchUnavailableError({ baseDir: config.baseDir }))),
-    ),
-    Effect.onInterrupt(() => invalidate),
-  );
+  const scratchProbeFor = (scratchDir: string | undefined) =>
+    Cache.get(probes, scratchDir).pipe(
+      Effect.catchCause((cause) =>
+        Cause.hasInterrupts(cause)
+          ? Effect.interrupt
+          : Effect.succeed(Result.fail(new ScratchUnavailableError({ baseDir: config.baseDir }))),
+      ),
+    );
+  const scratchProbe = scratchDirectory.pipe(Effect.flatMap(scratchProbeFor));
   // A symlinked scratch folder lets the No project live at either the link or its target.
   const scratchProjectRoot = (root: string) =>
     fileSystem.realPath(root).pipe(
@@ -323,13 +334,21 @@ const make = Effect.gen(function* () {
       ),
       Effect.orElseSucceed(() => root),
     );
-  const scratchRoot = scratchProbe.pipe(
-    Effect.flatMap((probed) =>
-      Result.isSuccess(probed)
-        ? scratchProjectRoot(probed.success).pipe(Effect.asSome)
-        : Effect.succeedNone,
-    ),
-  );
+  const scratchRootFor = (scratchDir: string | undefined) =>
+    scratchProbeFor(scratchDir).pipe(
+      Effect.flatMap((probed) =>
+        Result.isSuccess(probed)
+          ? scratchProjectRoot(probed.success).pipe(Effect.asSome)
+          : Effect.succeedNone,
+      ),
+    );
+  const scratchRoot = scratchDirectory.pipe(Effect.flatMap(scratchRootFor));
+  const scratchThreadParents = Effect.gen(function* () {
+    const scratchDir = yield* scratchDirectory;
+    const root = yield* scratchRootFor(scratchDir);
+    if (Option.isNone(root)) return [];
+    return [root.value, ...(scratchDir === undefined ? [] : [scratchDir])];
+  });
 
   const makeScratchFolder = (folder: string) =>
     fileSystem
@@ -397,10 +416,11 @@ const make = Effect.gen(function* () {
   const folderForThread: ManagedProjectFolders["Service"]["folderForThread"] = Effect.fn(
     "ManagedProjectFolders.folderForThread",
   )(function* (input) {
-    const root = yield* scratchRoot;
+    const scratchDir = yield* scratchDirectory;
+    const root = yield* scratchRootFor(scratchDir);
     if (Option.isNone(root)) return Option.none();
     if (!(yield* isScratchRoot(input.projectId, root.value))) return Option.none();
-    const threadRoot = config.scratchDir ?? root.value;
+    const threadRoot = scratchDir ?? root.value;
     const date = DateTime.formatIso(yield* DateTime.now).slice(0, 10);
     const words = folderWords(input.text);
     const id = input.threadId.toLowerCase().replace(/[^a-z0-9]/g, "");
@@ -542,6 +562,7 @@ const make = Effect.gen(function* () {
 
   return ManagedProjectFolders.of({
     scratchRoot,
+    scratchThreadParents,
     ensureScratchProject,
     isScratchProject,
     folderForThread,

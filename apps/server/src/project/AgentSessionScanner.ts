@@ -50,6 +50,7 @@ import {
   createTranscriptJsonSelector,
   TranscriptJsonLimitError,
 } from "./AgentSessionJson.ts";
+import { makeScratchDirectory } from "./scratchDirectory.ts";
 
 const TRANSCRIPT_PREFIX_BYTES = 32 * 1024;
 
@@ -993,17 +994,24 @@ export const make = Effect.gen(function* () {
     path.join(homeDir, "Downloads"),
     path.join(homeDir, "Documents", "Codex"),
   ];
-  if (serverConfig.scratchDir !== undefined) {
-    const scratchDir = path.resolve(serverConfig.scratchDir);
+  // No project thread folders: T3CODE_SCRATCH_DIR, else the scratchDirectory setting, read per scan.
+  const scratchDirectory = yield* makeScratchDirectory;
+  let scratchAncestors: ReadonlyArray<string> = [];
+  const refreshScratchAncestors = Effect.gen(function* () {
+    const scratchDir = yield* scratchDirectory;
+    if (scratchDir === undefined) {
+      scratchAncestors = [];
+      return;
+    }
     const realScratchDir = yield* fileSystem
       .realPath(scratchDir)
       .pipe(Effect.orElseSucceed(() => scratchDir));
-    excludedProjectAncestors.push(scratchDir, realScratchDir);
-  }
+    scratchAncestors = [scratchDir, realScratchDir];
+  });
 
   const isScratchPath = (candidatePath: string) =>
     excludedProjectRoots.has(normalizeProjectPathForComparison(candidatePath)) ||
-    excludedProjectAncestors.some((ancestor) =>
+    [...excludedProjectAncestors, ...scratchAncestors].some((ancestor) =>
       normalizeForWorktreeMatch(candidatePath, foldWorktreeCase).startsWith(
         normalizeForWorktreeMatch(ancestor, foldWorktreeCase),
       ),
@@ -1905,6 +1913,7 @@ export const make = Effect.gen(function* () {
   });
 
   const collectCandidates = Effect.fn("AgentSessionScanner.collectCandidates")(function* () {
+    yield* refreshScratchAncestors;
     const settings = yield* serverSettings.getSettings.pipe(
       Effect.mapError((cause) => new AgentSessionScanError({ operation: "read-settings", cause })),
     );
@@ -2183,6 +2192,7 @@ export const make = Effect.gen(function* () {
     workspaceRoot: string,
     completedSources: ReadonlyArray<AgentSessionImportSource>,
   ) {
+    yield* refreshScratchAncestors;
     const root = path.resolve(expandHomePath(workspaceRoot, homeDir));
     const realRoot = yield* fileSystem.realPath(root).pipe(Effect.orElseSucceed(() => root));
     if (isExcludedProjectPath(root) || isExcludedProjectPath(realRoot, realT3Dirs)) {

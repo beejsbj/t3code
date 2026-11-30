@@ -62,6 +62,7 @@ const layerRealGit = GitVcsDriver.layer.pipe(Layer.provide(VcsProcess.layer));
 
 interface HarnessOptions {
   readonly scratchDir?: string;
+  readonly scratchDirectorySetting?: string;
   readonly vcsProcess?: Layer.Layer<VcsProcess.VcsProcess>;
   readonly git?: typeof layerRealGit;
   readonly projects?: (
@@ -85,7 +86,13 @@ const layer = (baseDir: string, options?: HarnessOptions) =>
     Layer.provideMerge(layerGitWorkflow(options?.vcsProcess)),
     Layer.provideMerge(options?.git ?? layerRealGit),
     Layer.provideMerge(SqlitePersistence.layerMemory),
-    Layer.provideMerge(ServerSettings.layerTest()),
+    Layer.provideMerge(
+      ServerSettings.layerTest(
+        options?.scratchDirectorySetting === undefined
+          ? {}
+          : { scratchDirectory: options.scratchDirectorySetting },
+      ),
+    ),
     Layer.provideMerge(
       Layer.effect(
         ServerConfig.ServerConfig,
@@ -378,14 +385,81 @@ it.effect("rejects a configured Scratch directory inside a Git checkout", () =>
     yield* fs.makeDirectory(checkout);
     yield* git(checkout, ["init", "--quiet"]);
     const scratchDir = path.join(checkout, "missing", "chats");
+    for (const options of [{ scratchDir }, { scratchDirectorySetting: scratchDir }]) {
+      yield* Effect.gen(function* () {
+        const scratch = yield* ManagedProjectFolders.ManagedProjectFolders;
+        assert.isTrue(Option.isNone(yield* scratch.scratchRoot));
+        assert.deepEqual(yield* scratch.scratchThreadParents, []);
+        const failure = yield* Effect.flip(scratch.ensureScratchProject);
+        assert.equal(failure._tag, "ScratchUnavailableError");
+        assert.include(failure.message, `folder ${scratchDir}`);
+        assert.isFalse(yield* fs.exists(scratchDir));
+      }).pipe(Effect.provide(layer(path.join(root, "data"), options)));
+    }
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("uses the scratchDirectory setting, and T3CODE_SCRATCH_DIR over it", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-scratch-setting-" });
+    const baseDir = path.join(root, "data");
+    const fromEnv = path.join(root, "from-env");
+    const fromSetting = path.join(root, "from-setting");
+    for (const [options, expected] of [
+      [{ scratchDirectorySetting: fromSetting }, fromSetting],
+      [{ scratchDir: fromEnv, scratchDirectorySetting: fromSetting }, fromEnv],
+    ] as const) {
+      yield* Effect.gen(function* () {
+        const scratch = yield* ManagedProjectFolders.ManagedProjectFolders;
+        const projects = yield* ProjectService.ProjectService;
+        const { projectId } = yield* scratch.ensureScratchProject;
+        const project = Option.getOrThrow(yield* projects.getById(projectId));
+        assert.equal(project.workspaceRoot, path.join(baseDir, "scratch"));
+        assert.deepEqual(yield* scratch.scratchThreadParents, [project.workspaceRoot, expected]);
+        const folder = Option.getOrThrow(
+          yield* scratch.folderForThread({
+            projectId,
+            threadId: ThreadId.make(`thread:${path.basename(expected)}:12345678`),
+            text: "Hello",
+          }),
+        );
+        assert.equal(path.dirname(folder), expected);
+      }).pipe(Effect.provide(layer(baseDir, options)));
+    }
+    // T3CODE_SCRATCH_DIR won the second run, so only the first run's folder is here.
+    assert.equal((yield* fs.readDirectory(fromSetting)).length, 1);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("follows a scratchDirectory change without a restart", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-scratch-setting-change-" });
+    const baseDir = path.join(root, "data");
+    const scratchDirectory = path.join(root, "Chats");
     yield* Effect.gen(function* () {
       const scratch = yield* ManagedProjectFolders.ManagedProjectFolders;
-      assert.isTrue(Option.isNone(yield* scratch.scratchRoot));
-      const failure = yield* Effect.flip(scratch.ensureScratchProject);
-      assert.equal(failure._tag, "ScratchUnavailableError");
-      assert.include(failure.message, `T3CODE_SCRATCH_DIR ${scratchDir}`);
-      assert.isFalse(yield* fs.exists(scratchDir));
-    }).pipe(Effect.provide(layer(path.join(root, "data"), { scratchDir })));
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const { projectId } = yield* scratch.ensureScratchProject;
+      const folderFor = (threadId: string) =>
+        scratch
+          .folderForThread({ projectId, threadId: ThreadId.make(threadId), text: "Hello" })
+          .pipe(Effect.map(Option.getOrThrow));
+      assert.equal(
+        path.dirname(yield* folderFor("thread:before:12345678")),
+        path.join(baseDir, "scratch"),
+      );
+      yield* settings.updateSettings({ scratchDirectory });
+      assert.equal(path.dirname(yield* folderFor("thread:after:12345678")), scratchDirectory);
+      yield* settings.updateSettings({ scratchDirectory: "" });
+      assert.equal(
+        path.dirname(yield* folderFor("thread:reset:12345678")),
+        path.join(baseDir, "scratch"),
+      );
+    }).pipe(Effect.provide(layer(baseDir)));
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 

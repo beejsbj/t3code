@@ -33,6 +33,11 @@ For a background service, set the variable in its
 the variable too; setting it only in a provider's environment does not configure
 the T3 server.
 
+A desktop app opened from the Dock or Finder does not see shell variables. There,
+set `"scratchDirectory"` in the server's `settings.json` (in `userdata` under the
+T3 home) to an absolute or `~/` path; the server reads it without a restart. When
+both are set, `T3CODE_SCRATCH_DIR` wins.
+
 Choose a directory outside Git repositories; inside one, threads without a
 project are turned off. The setting applies to all new projectless threads on
 that server. Existing threads keep their directories and files. Unset the

@@ -12958,11 +12958,14 @@ it.layer(layerTest)("snooze queued runs", (it) => {
 });
 
 const SCRATCH_ROOT = "/tmp/runtime-layer-promotion-scratch";
+// T3CODE_SCRATCH_DIR or the scratchDirectory setting puts new thread folders outside SCRATCH_ROOT.
+const SCRATCH_THREAD_ROOT = "/tmp/runtime-layer-promotion-chats";
 const SCRATCH_PROJECT_ID = ProjectId.make("runtime-layer-promotion-scratch");
 const layerScratchPromotionTest = ScratchThreadPromotion.layer.pipe(
   Layer.provide(
     Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
       scratchRoot: Effect.succeedSome(SCRATCH_ROOT),
+      scratchThreadParents: Effect.succeed([SCRATCH_ROOT, SCRATCH_THREAD_ROOT]),
       isScratchProject: (projectId) => Effect.succeed(projectId === SCRATCH_PROJECT_ID),
       namedProjectsRoot: "/projects",
     }),
@@ -13108,6 +13111,37 @@ it.layer(layerScratchPromotionTest)("turning a No project thread into a project"
 
       assert.deepEqual(yield* promotion.promote({ threadId: movedId }), { projectId: earlier.id });
       assert.equal((yield* shellOf(leftId))?.projectId, earlier.id);
+    }),
+  );
+
+  it.effect("promotes a thread whose folder is in the configured scratch directory", () =>
+    Effect.gen(function* () {
+      const promotion = yield* ScratchThreadPromotion.ScratchThreadPromotion;
+      const projects = yield* ProjectService.ProjectService;
+      const { createThread } = yield* setup("configured");
+      const folder = `${SCRATCH_THREAD_ROOT}/2026-01-01-configured`;
+      const threadId = yield* createThread("main", folder);
+
+      const { projectId } = yield* promotion.promote({ threadId });
+
+      assert.equal(Option.getOrUndefined(yield* projects.getById(projectId))?.workspaceRoot, folder);
+      assert.equal((yield* shellOf(threadId))?.projectId, projectId);
+    }),
+  );
+
+  it.effect("refuses a No project thread whose folder is in neither scratch directory", () =>
+    Effect.gen(function* () {
+      const promotion = yield* ScratchThreadPromotion.ScratchThreadPromotion;
+      const { createThread } = yield* setup("stray");
+      const threadId = yield* createThread("main", "/tmp/runtime-layer-promotion-stray/folder");
+
+      const error = yield* promotion.promote({ threadId }).pipe(Effect.flip);
+
+      assert.equal(
+        error.message,
+        "Only a No project thread with its own folder can become a project.",
+      );
+      assert.equal((yield* shellOf(threadId))?.projectId, SCRATCH_PROJECT_ID);
     }),
   );
 

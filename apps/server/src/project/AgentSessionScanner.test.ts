@@ -62,6 +62,7 @@ interface ScannerTestInput {
   readonly importedWorkspaceRoots?: ReadonlyArray<string>;
   readonly configBaseDir?: string;
   readonly scratchDir?: string;
+  readonly scratchDirectorySetting?: string;
   readonly providerInstances?: ContractServerSettings["providerInstances"];
   readonly importedTranscripts?: {
     readonly cwd: string;
@@ -100,6 +101,9 @@ const layerScannerTest = (input: ScannerTestInput) =>
     Layer.provide(
       Layer.mergeAll(
         ServerSettings.layerTest({
+          ...(input.scratchDirectorySetting === undefined
+            ? {}
+            : { scratchDirectory: input.scratchDirectorySetting }),
           providerInstances: {
             [ProviderInstanceId.make("claudeAgent")]: {
               driver: ProviderDriverKind.make("claudeAgent"),
@@ -1001,7 +1005,7 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
       }),
     );
 
-    for (const scratchKind of ["directory", "symlink"] as const) {
+    for (const scratchKind of ["directory", "symlink", "setting"] as const) {
       it.effect.skipIf(scratchKind === "symlink" && !symlinksSupported)(
         `excludes home, temporary, data, and configured Scratch ${scratchKind}`,
         () =>
@@ -1042,7 +1046,9 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
               claudeHomePath,
               codexHomePath,
               configBaseDir,
-              scratchDir: configuredScratchDir,
+              ...(scratchKind === "setting"
+                ? { scratchDirectorySetting: configuredScratchDir }
+                : { scratchDir: configuredScratchDir }),
             });
 
             expect(result.candidates.map((candidate) => candidate.path)).toEqual([workspace]);

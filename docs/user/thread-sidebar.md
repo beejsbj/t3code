@@ -10,7 +10,7 @@ Use a separate thread for each task. Choose **New worktree** when a task needs i
 
 ### Start without a project
 
-Threads don't require a project. Pick **No project** (or press `mod+alt+n` on web/desktop) to start a scratch thread in `~/.t3/scratch/<date>-<slug>-<id>` (or under the folder [`T3CODE_SCRATCH_DIR`](./providers-codex.md#projectless-threads-in-other-codex-clients) names).
+Threads don't require a project. Pick **No project** (or press `mod+alt+n` on web/desktop) to start a scratch thread in `~/.t3/scratch/<date>-<slug>-<id>` (or under the folder [`T3CODE_SCRATCH_DIR` or the `scratchDirectory` setting](./providers-codex.md#projectless-threads-in-other-codex-clients) names).
 
 - Deleting a scratch thread leaves its folder on disk.
 - Git branch, worktree, and diff controls are hidden (and scratch threads are unavailable if your T3 data directory itself is inside a Git repo).

@@ -47,6 +47,7 @@ import * as GitManager from "./git/GitManager.ts";
 import * as GitWorkflowService from "./git/GitWorkflowService.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import { scratchFolderRoot, scratchThreadParents } from "./project/ManagedProjectFolders.ts";
+import { makeScratchDirectory } from "./project/scratchDirectory.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "./orchestration-v2/ProjectionStore.ts";
 import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
@@ -328,6 +329,7 @@ export class StorageCleanup extends Context.Service<
 const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
   const settingsService = yield* Settings.ServerSettingsService;
+  const scratchDirectory = yield* makeScratchDirectory;
   const projectStore = yield* ProjectStore.ProjectStoreV2;
   const engine = yield* Orchestrator.OrchestratorV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -1243,8 +1245,9 @@ const make = Effect.gen(function* () {
       .realPath(scratchFolderRoot(config.baseDir, path))
       .pipe(Effect.orElseSucceed(() => null));
     const scratchParentKeys = new Set(
-      (yield* Effect.forEach(scratchThreadParents(config, path), (parent) =>
-        fs.realPath(parent).pipe(Effect.option),
+      (yield* Effect.forEach(
+        scratchThreadParents({ baseDir: config.baseDir, scratchDir: yield* scratchDirectory }, path),
+        (parent) => fs.realPath(parent).pipe(Effect.option),
       )).flatMap((parent) => (Option.isSome(parent) ? [pathKey(parent.value)] : [])),
     );
     // Nothing can bring a scratch folder's files back, so these hold whatever the retention says.
