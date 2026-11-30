@@ -3648,7 +3648,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           thread={thread}
                           variant={rowVariant}
                           hideProject={inboxFolderRow !== undefined}
-                          inAttentionBand={section === "active" && inboxAttentionKeys.has(threadKey)}
+                          inAttentionBand={
+                            section === "active" && inboxAttentionKeys.has(threadKey)
+                          }
                           isRemote={
                             primaryEnvironmentId !== null &&
                             thread.environmentId !== primaryEnvironmentId
