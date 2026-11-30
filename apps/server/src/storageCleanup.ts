@@ -1246,7 +1246,10 @@ const make = Effect.gen(function* () {
       .pipe(Effect.orElseSucceed(() => null));
     const scratchParentKeys = new Set(
       (yield* Effect.forEach(
-        scratchThreadParents({ baseDir: config.baseDir, scratchDir: yield* scratchDirectory }, path),
+        scratchThreadParents(
+          { baseDir: config.baseDir, scratchDir: yield* scratchDirectory },
+          path,
+        ),
         (parent) => fs.realPath(parent).pipe(Effect.option),
       )).flatMap((parent) => (Option.isSome(parent) ? [pathKey(parent.value)] : [])),
     );

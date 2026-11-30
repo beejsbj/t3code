@@ -310,7 +310,10 @@ const make = Effect.gen(function* () {
     {
       capacity: 8,
       // A failed git check (say, a timeout on a busy machine) is not an answer; ask again next time.
-      timeToLive: Exit.match({ onSuccess: () => Duration.infinity, onFailure: () => Duration.zero }),
+      timeToLive: Exit.match({
+        onSuccess: () => Duration.infinity,
+        onFailure: () => Duration.zero,
+      }),
     },
   );
   const scratchProbeFor = (scratchDir: string | undefined) =>

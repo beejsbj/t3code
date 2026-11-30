@@ -13124,7 +13124,10 @@ it.layer(layerScratchPromotionTest)("turning a No project thread into a project"
 
       const { projectId } = yield* promotion.promote({ threadId });
 
-      assert.equal(Option.getOrUndefined(yield* projects.getById(projectId))?.workspaceRoot, folder);
+      assert.equal(
+        Option.getOrUndefined(yield* projects.getById(projectId))?.workspaceRoot,
+        folder,
+      );
       assert.equal((yield* shellOf(threadId))?.projectId, projectId);
     }),
   );
